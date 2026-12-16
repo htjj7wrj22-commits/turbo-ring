@@ -2,7 +2,7 @@
 <html lang="de">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<meta name="viewport" id="vp" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>Turbo Ring</title>
 <meta name="claude:search" content="Turbo Ring ist ein 3D-Autorennspiel im Browser mit Verfolger-, Cockpit- und Draufsicht-Kamera, fünf Strecken durch Stadt, Küste, Wald, Alpen und Canyon und einer Tuning-Garage mit Lack, Folierung, Felgen, Spoiler, Fahrwerk und Neon. Freunde treten über einen fünfstelligen Code bei und stehen in der Lobby mit Namen nebeneinander. Booster, Item-Kapseln mit Nitro, Bananenschale und Schild, Start-Ampel und Rundenzähler. Ähnlich wie Arcade-Racer und Kart-Rennspiele.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -10,7 +10,7 @@
 <style>
 :root{--red:#e3262b;--yel:#ffd21f;--ink:#101114;--paper:#fff;--ks:1;--glass:rgba(14,15,19,.78)}
 *{box-sizing:border-box;min-width:0}
-html,body{margin:0;height:100%;overflow:hidden;background:#101114;color:var(--ink);font:16px/1.45 Barlow,system-ui,sans-serif;-webkit-user-select:none;user-select:none;touch-action:none}
+html,body{margin:0;height:100%;overflow:hidden;-webkit-text-size-adjust:100%;overscroll-behavior:none;-webkit-touch-callout:none;background:#101114;color:var(--ink);font:16px/1.45 Barlow,system-ui,sans-serif;-webkit-user-select:none;user-select:none;touch-action:none}
 canvas.full{position:fixed;inset:0;width:100%;height:100%;display:block;outline:none}
 #cv{display:none}
 h1,h2,h3{font-family:"Russo One",Impact,sans-serif;font-weight:400;line-height:1.05;margin:0}
@@ -21,7 +21,7 @@ button.pri:active{transform:translateY(2px);box-shadow:0 2px 0 #b48f00}
 button.ghost{background:transparent;color:inherit;border:2px solid currentColor}
 button:disabled{opacity:.45;cursor:not-allowed}
 input{font:800 18px Barlow,sans-serif;min-height:48px;padding:8px 14px;border:2px solid var(--ink);border-radius:12px;width:100%;background:#fff;color:var(--ink)}
-.scr{position:fixed;inset:0;display:none;overflow:auto;padding:16px;background:linear-gradient(90deg,rgba(10,10,14,.82),rgba(10,10,14,.35) 60%,rgba(10,10,14,.15))}
+.scr{position:fixed;inset:0;display:none;overflow:auto;touch-action:pan-y;padding:16px;background:linear-gradient(90deg,rgba(10,10,14,.82),rgba(10,10,14,.35) 60%,rgba(10,10,14,.15))}
 .scr.on{display:grid;place-items:center}
 .card{background:var(--paper);border-radius:20px;padding:22px;width:min(560px,100%);box-shadow:0 24px 60px rgba(0,0,0,.45)}
 .card h2{font-size:32px;margin-bottom:12px}
@@ -1206,6 +1206,18 @@ function renderRes(){
   mk('Hauptmenü',async()=>{bx.dataset.k='';if(MP.r)await leaveRoom();toMenu()});
 }
 cv.addEventListener('pointerdown',()=>cv.focus());
+// block accidental zoom: pinch, double-tap, ctrl+wheel and ctrl +/- (the game is laid out for 100%)
+{const stop=e=>e.preventDefault(),o={passive:false};
+ ['gesturestart','gesturechange','gestureend'].forEach(n=>document.addEventListener(n,stop,o));
+ document.addEventListener('touchmove',e=>{if(e.touches.length>1)e.preventDefault()},o);
+ document.addEventListener('touchstart',e=>{if(e.touches.length>1)e.preventDefault()},o);
+ let lastTap=0;document.addEventListener('touchend',e=>{const n=Date.now();if(n-lastTap<350&&e.target.closest&&(e.target.closest('#hud')||e.target===cv||e.target.id==='gl'))e.preventDefault();lastTap=n},o);
+ document.addEventListener('dblclick',stop,o);
+ addEventListener('wheel',e=>{if(e.ctrlKey)e.preventDefault()},o);
+ addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&['+','-','=','0'].includes(e.key))e.preventDefault()});
+ const vp=$('vp'),base=vp.content;
+ if(window.visualViewport)visualViewport.addEventListener('resize',()=>{if(visualViewport.scale>1.01){vp.content=base+',minimum-scale=1';setTimeout(()=>vp.content=base,300)}});
+}
 init3D();initShowroom();resize();applySettings();toMenu();initRoom();requestAnimationFrame(frame);
 }
 </script>
