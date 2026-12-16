@@ -195,6 +195,7 @@ tr.me td{background:#fff6cc}
     <h2>Rennen beitreten</h2>
     <p style="margin:0">Gib den fünfstelligen Code ein, den dein Freund im Hauptmenü bekommen hat.</p>
     <input id="jcode" maxlength="5" autocomplete="off" placeholder="ABCDE">
+    <p class="note" style="margin:0">Ihr müsst beide dieselbe Version nutzen: entweder die Webseite oder die Version auf claude.ai.</p>
     <p class="err" id="jerr"></p>
     <div class="row"><button class="pri" id="bjoingo" type="button">Beitreten</button><button class="ghost" data-back type="button">Zurück</button></div>
   </div>
@@ -203,7 +204,8 @@ tr.me td{background:#fff6cc}
 <section class="scr" id="s-lobby">
   <div class="card">
     <div class="row" style="justify-content:space-between"><h2 id="lt" style="margin:0">Rennlobby</h2>
-      <div class="row" style="flex-wrap:nowrap"><div class="code" id="lcode">-----</div><button id="bcopy" type="button">Kopieren</button></div></div>
+      <div class="row" style="flex-wrap:nowrap"><div class="code" id="lcode">-----</div><button id="bcopy" type="button">Code kopieren</button><button id="blink" type="button" class="pri" style="display:none">Einladungslink</button></div></div>
+    <p class="note" id="lhint"></p>
     <div class="slot" data-slot="lobby" style="margin-top:14px"></div>
     <div class="lgrid">
       <div class="col" style="align-content:start">
@@ -507,7 +509,7 @@ function peerNet(){
   return{isPeer:true,join:(name,host)=>new Promise((res,rej)=>{
     const hubId='turboring-'+name,opts=Object.assign({debug:0},window.TURBO_PEER||{});
     const pr=host?new Peer(hubId,opts):new Peer(opts);
-    let me=null,lastIn=0,lastOut=0,seen=new Map(),pres={},others=new Map(),conns=new Map(),hub=null,remote={},subs=new Set(),dirty=false,closed=false,timer=0,cache=null,done=false;
+    let me=null,started=false,lastIn=0,lastOut=0,seen=new Map(),pres={},others=new Map(),conns=new Map(),hub=null,remote={},subs=new Set(),dirty=false,closed=false,timer=0,cache=null,done=false,tries=0,rtimer=0;
     const ok=v=>{if(!done){done=true;res(v)}},fail=e=>{if(!done){done=true;api.leave();rej(e)}};
     const notify=()=>{cache=null;for(const f of subs){try{f({})}catch(e){}}};
     const entry=(id,p)=>({peer:id,by:null,isMe:id===me,sameTab:id===me,kind:'viewer',guest:false,presence:p&&typeof p==='object'?p:{},updatedAt:Date.now()});
@@ -517,39 +519,57 @@ function peerNet(){
         if(host)for(const [k,v] of others)out.push(entry(k,v));else if(Date.now()-lastIn<6000)for(const k in remote)if(k!==me)out.push(entry(k,remote[k]));
         return cache=out},
       onPeers:f=>{subs.add(f);return()=>subs.delete(f)},
-      leave:async()=>{closed=true;clearInterval(timer);try{pr.destroy()}catch(e){}},
+      leave:async()=>{closed=true;clearInterval(timer);clearTimeout(rtimer);document.removeEventListener('visibilitychange',wake);try{pr.destroy()}catch(e){}},
       connected:()=>!closed};
-    pr.on('open',id=>{me=id;
+    // keep the link to the signaling server alive (phones drop it when the tab is in the background)
+    const reconnect=()=>{clearTimeout(rtimer);if(closed||pr.destroyed)return;if(pr.disconnected){try{pr.reconnect()}catch(e){}}rtimer=setTimeout(()=>{if(pr.disconnected)reconnect()},3000)};
+    const wake=()=>{if(document.visibilityState==='visible'){reconnect();if(!host&&done&&(!hub||!hub.open))connectHub()}};
+    document.addEventListener('visibilitychange',wake);
+    const connectHub=()=>{
+      if(closed||pr.disconnected)return;
+      hub=pr.connect(hubId,{reliable:true});const h=hub;
+      h.on('open',()=>{if(h!==hub)return;dirty=true;ok(api)});
+      h.on('data',d=>{if(h!==hub)return;lastIn=Date.now();if(d&&d.t==='s'&&d.all&&typeof d.all==='object'){remote=d.all;notify()}});
+      h.on('close',()=>{if(h!==hub||closed)return;remote={};notify();setTimeout(()=>{if(!closed&&hub===h)connectHub()},1500)});
+    };
+    pr.on('open',id=>{me=id;if(started)return;started=true;
       if(host){
         pr.on('connection',c=>{
           c.on('open',()=>{conns.set(c.peer,c);dirty=true});
           c.on('data',d=>{seen.set(c.peer,Date.now());if(d&&d.t==='p'&&d.p&&typeof d.p==='object'&&JSON.stringify(d.p).length<8000){others.set(c.peer,d.p);dirty=true;cache=null}});
-          const gone=()=>{conns.delete(c.peer);others.delete(c.peer);dirty=true;notify()};
+          const gone=()=>{if(conns.get(c.peer)!==c)return;conns.delete(c.peer);others.delete(c.peer);dirty=true;notify()};
           c.on('close',gone);c.on('error',gone);
         });
         timer=setInterval(()=>{const t=Date.now();
-          for(const [k,v] of seen)if(t-v>8000){seen.delete(k);others.delete(k);const c=conns.get(k);conns.delete(k);try{c&&c.close()}catch(e){}dirty=true}
+          for(const [k,v] of seen)if(t-v>10000){seen.delete(k);others.delete(k);const c=conns.get(k);conns.delete(k);try{c&&c.close()}catch(e){}dirty=true}
           if(t-lastOut>1000)dirty=true;
           if(!dirty)return;dirty=false;lastOut=t;const all={};all[me]=pres;for(const [k,v] of others)all[k]=v;
           for(const c of conns.values())if(c.open){try{c.send({t:'s',all})}catch(e){}}notify()},50);
         ok(api);
       }else{
-        hub=pr.connect(hubId,{reliable:true});
-        const to=setTimeout(()=>fail(new Error('timeout')),9000);
-        hub.on('open',()=>{clearTimeout(to);dirty=true;ok(api)});
-        hub.on('data',d=>{lastIn=Date.now();if(d&&d.t==='s'&&d.all&&typeof d.all==='object'){remote=d.all;notify()}});
-        hub.on('close',()=>{remote={};notify()});
-        timer=setInterval(()=>{if(lastIn&&Date.now()-lastIn>6000)notify();if(Date.now()-lastOut>1000)dirty=true;if(dirty&&hub.open){dirty=false;lastOut=Date.now();try{hub.send({t:'p',p:pres})}catch(e){}}},50);
+        connectHub();
+        setTimeout(()=>fail(Object.assign(new Error('timeout'),{type:'timeout'})),15000);
+        timer=setInterval(()=>{if(lastIn&&Date.now()-lastIn>6000)notify();if(Date.now()-lastOut>1000)dirty=true;if(dirty&&hub&&hub.open){dirty=false;lastOut=Date.now();try{hub.send({t:'p',p:pres})}catch(e){}}},50);
       }
     });
-    pr.on('error',e=>{if(!done)fail(e);else if(e&&e.type==='peer-unavailable'){remote={};notify()}});
-    pr.on('disconnected',()=>{if(!closed){try{pr.reconnect()}catch(e){}}});
+    pr.on('error',e=>{
+      const t=e&&e.type;
+      if(!done){
+        // the host may just be reconnecting: try again for a few seconds before giving up
+        if(t==='peer-unavailable'&&!host&&++tries<6){setTimeout(connectHub,1500);return}
+        fail(e);return}
+      if(t==='peer-unavailable'&&!host){remote={};notify();setTimeout(connectHub,2000)}
+      else if(['network','server-error','socket-error','socket-closed','unavailable-id','disconnected'].includes(t))reconnect();
+    });
+    pr.on('disconnected',()=>{if(!closed)reconnect()});
   })};
 }
 function initRoom(){
   if(!window.claude||typeof window.claude.use!=='function'){
     const ready=()=>{room=peerNet();$('bhost').disabled=$('bjoin').disabled=false;
-      $('mpnote').textContent='Mit Freunden: Einer erstellt ein Rennen und schickt den Code, die anderen öffnen dieselbe Seite und treten bei.'};
+      $('mpnote').textContent='Mit Freunden: Einer erstellt ein Rennen und schickt den Einladungslink, die anderen öffnen ihn und treten bei.';
+      const m=/^#join-([A-Za-z0-9]{5})$/.exec(location.hash);
+      if(m){$('jcode').value=m[1].toUpperCase();try{history.replaceState(null,'',location.pathname+location.search)}catch(e){}$('jerr').textContent='Code aus dem Einladungslink übernommen. Tippe auf Beitreten.';show('join')}};
     if(window.Peer)return ready();
     const sc=document.createElement('script');sc.src='peerjs.min.js';sc.onload=ready;
     sc.onerror=()=>{$('mpnote').textContent='Mehrspieler konnte nicht geladen werden. Allein fahren klappt.'};document.head.append(sc);return}
@@ -596,13 +616,20 @@ $('bjoingo').onclick=async()=>{
     let h=null;for(let i=0;i<30&&!h;i++){await new Promise(r=>setTimeout(r,200));h=hostPeer()}
     if(!h){await leaveRoom();$('jerr').textContent='Kein offenes Rennen mit diesem Code gefunden.'}
     else{if(h.presence.ph==='race')MP.seen=num(h.presence.sq,0);$('jerr').textContent='';enterLobby()}
-  }catch(e){await leaveRoom();$('jerr').textContent=e&&e.type==='peer-unavailable'?'Kein offenes Rennen mit diesem Code gefunden.':'Beitreten hat nicht geklappt. Prüf den Code und versuch es nochmal.'}
+  }catch(e){await leaveRoom();const t=e&&e.type;
+    $('jerr').textContent=t==='peer-unavailable'?'Kein offenes Rennen mit diesem Code gefunden. Prüf den Code, und der Gastgeber muss das Spiel geöffnet lassen.':
+      (t==='network'||t==='server-error'||t==='socket-error'||t==='socket-closed')?'Der Verbindungsserver ist gerade nicht erreichbar. Prüf dein Internet und versuch es gleich nochmal.':
+      t==='timeout'?'Das Rennen wurde gefunden, aber die Verbindung kam nicht zustande. Versucht es nochmal, am besten beide im selben WLAN oder mit mobilen Daten.':
+      'Beitreten hat nicht geklappt. Prüf den Code und versuch es nochmal.'}
   $('bjoingo').disabled=false;
 };
 function enterLobby(){
   const h=MP.host?null:hostPeer();startRace(MP.host?MP.tr:clamp(num(h&&h.presence.tr,0)|0,0,TRACKS.length-1),'demo');
   pres({ph:'lobby',x:null,y:null,a:null,l:null,p:null,f:null,bn:null,hx:null,fx:null});
   $('lcode').textContent=MP.code;show('lobby');renderLobby();
+  const web=room&&room.isPeer;$('blink').style.display=web&&MP.host?'':'none';
+  $('lhint').textContent=web?(MP.host?'Schick deinen Freunden den Einladungslink oder den Code. Wichtig: Lass das Spiel offen, bis alle beigetreten sind.':'Du bist verbunden. Lass das Spiel offen, bis das Rennen startet.')
+    :'Deine Freunde müssen auch diese Claude-Version öffnen. Ein Code aus der Webseiten-Version funktioniert hier nicht.';
 }
 let lobbyKey='';
 function renderLobby(){
@@ -619,7 +646,10 @@ function renderLobby(){
   if(!MP.host)$('lerr').textContent=!h?'Gastgeber ist nicht mehr da …':(h.presence.ph==='race'?'Rennen läuft gerade. Du fährst beim nächsten mit.':'Warte, bis der Gastgeber startet …');
   else $('lerr').textContent=ps.length<2?'Schick den Code an deine Freunde. Du kannst auch allein starten.':'';
 }
-$('bcopy').onclick=()=>{const b=$('bcopy');navigator.clipboard.writeText(MP.code).then(()=>{b.textContent='Kopiert!';setTimeout(()=>b.textContent='Kopieren',1500)},()=>{b.textContent='Code markieren';setTimeout(()=>b.textContent='Kopieren',1500)})};
+const copyBtn=(b,txt,label)=>navigator.clipboard.writeText(txt).then(()=>{b.textContent='Kopiert!';setTimeout(()=>b.textContent=label,1500)},()=>{b.textContent='Kopieren ging nicht';setTimeout(()=>b.textContent=label,1500)});
+const inviteUrl=()=>location.origin+location.pathname+'#join-'+MP.code;
+$('bcopy').onclick=()=>copyBtn($('bcopy'),MP.code,'Code kopieren');
+$('blink').onclick=()=>copyBtn($('blink'),'Fahr mit mir Turbo Ring! Code: '+MP.code+' '+inviteUrl(),'Einladungslink');
 $('bstart').onclick=()=>{if(!MP.host)return;MP.seq++;const ps=peersList();const slot=Math.max(0,ps.findIndex(p=>p.sameTab));pres({ph:'race',sq:MP.seq,tr:MP.tr});MP.seen=MP.seq;beginMP(MP.tr,slot)};
 $('bleave').onclick=async()=>{await leaveRoom();toMenu()};
 $('blgar').onclick=()=>openGarage('lobby');
@@ -628,7 +658,7 @@ function mpTick(dt){
   if(!MP.r)return;
   if(!MP.host){
     const h=hostPeer();
-    if(!h){MP.hostGone+=dt;if(MP.hostGone>4){leaveRoom();toMenu();$('mpnote').textContent='Der Gastgeber hat das Rennen verlassen.'}return}
+    if(!h){MP.hostGone+=dt;if(MP.hostGone>(room&&room.isPeer?14:4)){leaveRoom();toMenu();$('mpnote').textContent='Der Gastgeber hat das Rennen verlassen.'}return}
     MP.hostGone=0;const hp=h.presence,sq=num(hp.sq,0);
     if(hp.ph==='race'&&sq!==MP.seen&&(cur==='lobby'||cur==='res')){MP.seen=sq;MP.seq=sq;const ps=peersList();beginMP(clamp(num(hp.tr,0)|0,0,TRACKS.length-1),Math.max(0,ps.findIndex(p=>p.sameTab)))}
     if(hp.ph==='lobby'&&cur==='res')enterLobby();
